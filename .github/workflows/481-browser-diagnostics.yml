@@ -1,0 +1,108 @@
+name: 481 browser comparison
+'on':
+  push:
+    branches:
+    - codex/spend-481-browser-diagnostics
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: 481-browser-comparison-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  browser-comparison:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        journey:
+        - isolated-a
+        target:
+        - name: published
+          sha: 4c49bad2b8764abaaec7cdb992edb62097735dd6
+        - name: candidate
+          sha: 266daa9c033a671a0063e1504c9bb5b432f6dd7f
+    env:
+      CREATION_WEB_URL: http://127.0.0.1:5179
+      CREATION_API_URL: http://127.0.0.1:8019
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      with:
+        ref: ${{ matrix.target.sha }}
+        persist-credentials: false
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+      with:
+        python-version: '3.12'
+        cache: pip
+        cache-dependency-path: requirements.txt
+    - name: Install media tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes ffmpeg
+        ffmpeg -version
+        ffprobe -version
+        ffmpeg -hide_banner -encoders 2>&1 | grep 'libx264 '
+    - id: install
+      name: Install locked dependencies
+      run: |
+        git rev-parse HEAD
+        node --version
+        npm --version
+        python --version
+        python -m pip install -v -r requirements.txt
+        npm exec --no -- opencode --version
+        python -m pip check
+    - name: Install isolated browser dependencies
+      if: always() && steps.install.outcome == 'success'
+      run: |
+        npm install --prefix "$RUNNER_TEMP/opendirector-browser" --no-save --no-package-lock playwright-core@1.58.2
+        node "$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
+    - name: Isolated browser workflows
+      if: always() && steps.install.outcome == 'success' && startsWith(matrix.journey, 'isolated-')
+      env:
+        BROWSER_SHARD: ${{ matrix.journey }}
+        CREATION_SCREENSHOT: ${{ runner.temp }}/481-browser-proof/capability.png
+        TIMELINE_OUTPUT_SCREENSHOT: ${{ runner.temp }}/481-browser-proof/timeline-output.png
+      run: |
+        set -o pipefail
+        mkdir -p "$RUNNER_TEMP/481-browser-proof"
+        export PLAYWRIGHT_MODULE="$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/index.mjs"
+        python tests/browser/creation_server.py --port 8019 >"$RUNNER_TEMP/creation-server.log" 2>&1 &
+        api_pid=$!
+        OPENDIRECTOR_API_URL="$CREATION_API_URL" npm run dev -- --port 5179 --strictPort >"$RUNNER_TEMP/vite.log" 2>&1 &
+        web_pid=$!
+        trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+        for attempt in {1..60}; do
+          if curl --silent --fail -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health" >/dev/null && curl --silent --fail "$CREATION_WEB_URL/" >/dev/null; then
+            break
+          fi
+          sleep 1
+        done
+        curl --fail -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health"
+        curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
+        node scripts/run-browser-suite.mjs --shard "$BROWSER_SHARD" 2>&1 | tee "$RUNNER_TEMP/browser-isolated-a.log"
+    - name: Print isolated service logs on failure
+      if: failure()
+      run: |
+        for log in "$RUNNER_TEMP/voice-server.log" "$RUNNER_TEMP/voice-vite.log" "$RUNNER_TEMP/creation-server.log" "$RUNNER_TEMP/vite.log" "$RUNNER_TEMP/assistant-creation-server.log" "$RUNNER_TEMP/assistant-vite.log"; do
+          if [ -f "$log" ]; then tail -n 150 "$log"; fi
+        done
+    - name: Retain browser comparison evidence
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: 481-${{ matrix.target.name }}-${{ github.run_attempt }}
+        path: |-
+          ${{ runner.temp }}/browser-isolated-a.log
+          ${{ runner.temp }}/creation-server.log
+          ${{ runner.temp }}/vite.log
+          ${{ runner.temp }}/481-browser-proof/
+          /tmp/opendirector-timeline-pending.png
+        retention-days: 3
+        if-no-files-found: warn
+    name: ${{ matrix.target.name }} / isolated-a
