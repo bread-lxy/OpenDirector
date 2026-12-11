@@ -22,7 +22,7 @@ jobs:
         - name: published
           sha: 4c49bad2b8764abaaec7cdb992edb62097735dd6
         - name: candidate
-          sha: 9c03dc5f8c1baca0a9680af6f9d7ec8b97bac8fe
+          sha: 63e94ff1297cdfb3e9a54de83806f6b40f7e59b0
     env:
       CREATION_WEB_URL: http://127.0.0.1:5179
       CREATION_API_URL: http://127.0.0.1:8019
